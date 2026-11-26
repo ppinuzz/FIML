@@ -247,7 +247,7 @@ def propagate_covariance_beta(MAP, idx=None):
     return C_beta
 
 
-def prepare_training_data(cases, N=None):
+def prepare_dataset(cases, N=None):
     if N is not None:
         aux.warning('Calculating the covariance matrix C_beta from C_theta '
                     f'using only a subset of {N} points from each case')

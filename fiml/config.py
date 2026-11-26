@@ -41,7 +41,7 @@ class Mesh:
     dt: float | None = None
     
     def __post_init__(self):
-        if self.dx < 0:
+        if self.dx <= 0:
             raise ValueError('Mesh element size cannot be negative!')
         if self.dt is None:
             warning('No time step provided, the problem will be treated as steady')
@@ -104,8 +104,8 @@ class FieldInversion:
     variance_observational: float | str
     files: FilesFI
     # create a new Mesh instance if no value is supplied
-    mesh: Mesh = field(default_factory=Mesh)
-    beta: Beta = field(default_factory=Beta)
+    mesh: Mesh
+    beta: Beta
     optimisation: Optimisation = field(default_factory=Optimisation)
     options: FieldInversionOptions = field(default_factory=FieldInversionOptions)
     steady: bool = True
@@ -115,7 +115,7 @@ class FieldInversion:
     seed: int | None = None
     hessian: str = 'full'
 
-    def __post__init(self):
+    def __post_init__(self):
         if self.num_samples_prior <= 0:
             raise ValueError('The number of prior samples must be > 0')
         if self.num_samples_posterior <= 0:
@@ -211,6 +211,7 @@ class MachineLearningOptions:
 class MachineLearning:
     files: FilesML
     ML: GPoptions
+    optimisation: Optimisation
     options: MachineLearningOptions = field(default_factory=MachineLearningOptions)
     steady: bool = True
     # number of points extracted from each case (can be less than the number
@@ -224,11 +225,12 @@ class MachineLearning:
     @classmethod
     def from_dict(cls, input_data: dict) -> 'MachineLearning':
         # groups of options present also in the YAML file
-        yaml_groups = {'files', 'gaussian_process', 'options'}
+        yaml_groups = {'files', 'gaussian_process', 'optimisation', 'options'}
         # other groups
         other_groups = {key: value for key, value in input_data.items() if key not in yaml_groups}
         return cls(files=FilesML(**input_data['files']),
                    ML=GPoptions(**input_data['gaussian_process']),
+                   optimisation=Optimisation(**(input_data.get('optimisation') or {})),
                    options=MachineLearningOptions(**(input_data.get('options') or {})),
                    **other_groups,
                    )
