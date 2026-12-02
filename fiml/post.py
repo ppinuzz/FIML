@@ -640,3 +640,39 @@ def plot_covariance_matrices(train_data, idx_case=None, fig_file=None):
     if fig_file is not None:
         aux.save_fig(fig, f'{fig_file.name}', fig_file.parent)
     plt.show(block=False)
+
+
+def report_test_gaussian_process(test_data, mu_GP, std_mu_GP, plot=True, fig_file=None):
+    delta = mu_GP - test_data.beta
+    err_rel = delta / test_data.beta
+    err_rel_abs = jnp.abs(err_rel)
+    MAE = jnp.mean(jnp.abs(delta))
+    RMSE = jnp.sqrt(jnp.mean(delta**2))
+    
+    report = PrettyTable()
+    report.title = 'Test Gaussian Process'
+    report.field_names = ['u', 'beta MAP', 'beta GP mean', 'Error [%]']
+    for i in range(len(test_data.sol)):
+        report.add_row([f'{test_data.sol[i]:.5f}', f'{test_data.beta[i]:.5f}', f'{mu_GP[i]:.5f}', f'{100*err_rel[i]:.2f}'])
+    aux.check_msg(report.get_string())
+    
+    aux.check_msg(f'Minimum absolute error  : {100*jnp.min(err_rel_abs):.5f} %\n'
+                  f'Maximum absolute error  : {100*jnp.max(err_rel_abs):.5f} %\n'
+                  f'Mean absolute error     : {100*jnp.mean(err_rel_abs):.5f} %\n'
+                  f'GP test MAE             : {MAE:.5e}\n'
+                  f'GP test RMSE            : {RMSE:.5e}')
+    
+    if plot:
+        fig = plt.figure()
+        plt.plot(test_data.sol, test_data.beta, '*', label='Test data')
+        #plt.fill_between(test_data.sol, test_data.beta-2*std_mu_GP, test_data.beta+2*std_mu_GP, alpha=0.3)
+        plt.errorbar(test_data.sol, mu_GP, yerr=2*std_mu_GP, fmt='o',
+                     markersize=3, capsize=3, alpha=0.7, label=r'GP prediction ($\pm 2\sigma_\beta$)')
+        #plt.plot(test_data.sol, mu_GP, label='GP prediction')
+        plt.xlabel('$u$ [-]')
+        plt.ylabel(r'$\beta$ [-]')
+        plt.autoscale(enable=True, axis='x', tight=True)
+        plt.legend()
+        plt.show(block=False)
+        if fig_file is not None:
+            aux.save_fig(fig, fig_file.name, fig_file.parent)

@@ -91,9 +91,6 @@ def run_machine_learning(input_file=None, input_data=None):
     
     ML_obj = fiml.main.machine_learning(input_obj, data_ML)
     
-    
-    raise NotImplementedError('Machine-learning execution is in the making')
-    
     return ML_obj
 
 

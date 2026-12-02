@@ -537,6 +537,7 @@ def _read_machine_learning_input(input_data, train_file, case_type, test_file=No
         if N_test == 0:
             warning(f'{100*(1-test2tot):.0f}% of data is rounded to 0, forcing it to 1 test case...\n'
                     '(Either increment the number of data, or modify the fraction for testing)')
+            N_test = 1
         # randomly shuffle the data and remove the last 30% of them => same as
         # randomly sampling 30%, if the order is not relevant
         # https://stackoverflow.com/a/44884212/17220538

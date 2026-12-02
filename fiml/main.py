@@ -539,15 +539,58 @@ def machine_learning(input_obj, data_obj):
               f'RBF normalised length scale : {GP_opt.parameters[1]}\n'
               f'Sigma error                 : {GP_opt.parameters[2]}')
 
-# =============================================================================
-#         hdf5_group = out_file.create_group('mesh')
-#         tmp_set = hdf5_group.create_dataset(name='x', data=x_mesh, **comprex_opts)
-#         tmp_set.attrs['description'] = 'Spatial mesh'
-# =============================================================================
+        print('Testing trained Gaussian proces...')
+        mu_test, std_test, C_star_test = GP.predict(GP_opt, test_data,
+                                                      construct_full_cov=input_obj.ML.full_post_covariance)
         
+        post.report_test_gaussian_process(test_data, mu_test, std_test, 
+                                          plot=input_obj.options.check_outputs,
+                                          fig_file=input_obj.files.output_dir/'checkTest'
+                                          )
         
-        pass
+        print(f'Saving data to \n\t{out_filename.resolve()}')
+        group = out_file.create_group('gaussian_process')
+        group.create_dataset('parameters',data=jnp.asarray(GP_opt.parameters))
+        group.create_dataset('beta_mean_prior', data=GP_opt.beta_mean)
+        group.create_dataset( 'normalisation_mean', data=GP_opt.normalisation_mean)
+        group.create_dataset( 'normalisation_std', data=GP_opt.normalisation_std)
+        group.create_dataset( 'test_mean', data=mu_test, **comprex_opts)
+        group.create_dataset( 'test_std', data=std_test, **comprex_opts)
+    
+    ML_obj = objs.MachineLearningObject(data=data_obj, GP_data=train_data,
+                                        GP=GP_opt, optimisation=opt)
+    
+    with open(input_obj.files.output_dir / 'MachineLearning.pkl', 'wb') as file:
+        cloudpickle.dump(ML_obj, file)
+    
+    # all figures are created with block=False to avoid blocking the execution
+    # => block the last one, so that the user can inspect them before closing 
+    # them and allowing the function to return
+    if input_obj.options.check_outputs:
+        aux.warning('Close all figures to terminate the execution or generate an exit.fiml file')
+        
+        exit_file = Path('exit.fiml')
+        def check_exit_file():
+            if exit_file.is_file():
+                aux.warning('exit.fiml file detected, closinf figures and terminating execution...')
+                plt.close('all')
+                return False
+            return True
 
+        # timer associated with the GUI event loop
+        # (GUI event loop is needed to keep track of events like closing a figure)
+        fig = plt.gcf()
+        timer = fig.canvas.new_timer(interval=500)  # 500 ms
+        timer.add_callback(check_exit_file)
+
+        # start the timer and block execution
+        timer.start()
+        try:
+            plt.show(block=True)
+        finally:
+            timer.stop()
+
+    return ML_obj
 
 
 #%% POSTPROCESSING

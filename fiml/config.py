@@ -187,6 +187,7 @@ class FilesML:
 @dataclass(frozen=True, slots=True)
 class GPoptions:
     kernel: str
+    full_post_covariance: bool = False
 
 
 @dataclass(frozen=True, slots=True)

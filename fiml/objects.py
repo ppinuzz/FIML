@@ -12,6 +12,7 @@ jax.config.update('jax_enable_x64', True)
 import jax.numpy as jnp
 import fiml.fiml as fiml
 import fiml.auxiliaries as aux
+from jax.scipy.linalg import cho_solve
 
 
 ## ----------------------------- FIELD INVERSION -----------------------------
@@ -290,6 +291,10 @@ class GPData:
     def __post_init__(self):
         self.beta = jnp.asarray(self.beta)
         self.sol = jnp.asarray(self.sol)
+        self.sol_mean = jnp.mean(self.sol)
+        self.sol_std = jnp.std(self.sol)
+        # at each time instant, calculate U(x,t) = (u(x,t) - u_avg(t)) / sigma(t)
+        self.sol_normalised = (self.sol - self.sol_mean) / self.sol_std
 
 
 @dataclass
@@ -298,16 +303,27 @@ class GaussianProcess:
     kernel: Callable
     log_likelihood: Callable
     beta_mean: jax.Array
+    # sigma matrix
     training_covariance: jax.Array
     parameters: tuple[float, ...]
     normalisation_mean: float
     normalisation_std: float
+    # Cholesky decomposition (lower triangular) of Sigma
+    training_covariance_cholesky: jax.Array = field(init=False, repr=False)
+    # term Sigma^-1 * (beta - mu), constant since it's all made of train data
+    alpha: jax.Array = field(init=False, repr=False)
     
     def __post_init__(self):
         self.likelihood = lambda *args, **kwargs: jnp.exp(self.log_likelihood(*args, **kwargs))
         # must be finite, symmetric, and positive definite
         aux.check_covariance_matrix(self.training_covariance)
-        
+        # Sigma = R*R^T => Sigma^-1 = (R^T)^-1 R^-1
+        self.training_covariance_cholesky = jnp.linalg.cholesky(self.training_covariance, upper=False)
+        # when evaluating the posterior mean 
+        #   mu = mu_beta + K* Sigma^-1 (beta - mu_beta)
+        # the term Sigma^-1 (beta - mu_beta) depends solely on training data => const.
+        # written as the solution of Sigma*X = (beta - beta_mu)
+        self.alpha = cho_solve((self.training_covariance_cholesky, True), self.data.beta-self.beta_mean)
         
 
 
@@ -321,3 +337,5 @@ class DataML:
 class MachineLearningObject:
     data: DataML
     GP_data: GPData
+    GP: GaussianProcess
+    optimisation: object

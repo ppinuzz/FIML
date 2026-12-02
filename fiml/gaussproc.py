@@ -21,10 +21,14 @@ def train_gauss_process(train_data, beta_mean=1, kernel_name='RBF_Gauss',
                       learn_rate=1e-2, max_iter=500, tol=1e-5, method='adam',
                       every_n_iter=40):
     
-    # normalise input U to remove scale effects
-    u_mean = jnp.mean(train_data.sol)
-    u_std = jnp.std(train_data.sol)
-    U = (train_data.sol - u_mean) / u_std
+    # use normalised input U = (u - u_avg) / u_std to remove scale effects
+    U = train_data.sol_normalised
+    
+    if beta_mean is None:
+        aux.warning('Mean beta is set to None, calculating it maximising log likelihood...')
+        beta_mean_guess = 1
+        raise NotImplementedError('Beta identification from data is not supported yet...')
+        #P0 = jnp.log(jnp.array([amp_kern, len_kern, sigma_err, beta_mean_guess]))
     
     # log likelihood:
     # log[P(beta | {amp_kern, len_kern, sigma_err})] = 
@@ -47,7 +51,7 @@ def train_gauss_process(train_data, beta_mean=1, kernel_name='RBF_Gauss',
         len_scale_kernel = jnp.exp(P[1])
         sigma_err = jnp.exp(P[2])
         Sigma = covariance_GP(kernel, (U, U, kernel_name, (amp_kernel, len_scale_kernel)), C_beta, sigma_err)
-        # log likelihood is negative => maximise negative = minimise positive
+        # maximise log likelihood => minimise - log likelihood
         NLL = - log_likelihood(train_data.beta, beta_mean, Sigma)
         return NLL
     
@@ -74,7 +78,7 @@ def train_gauss_process(train_data, beta_mean=1, kernel_name='RBF_Gauss',
     n = 0
     P_n = P0
     grad_norm_n = tol + 1
-    while n < max_iter and grad_norm_n > tol :
+    while n < max_iter:
         NLL_n, grad_n = NLL_and_grad(P_n)
         if ~jnp.isfinite(NLL_n):
             raise ValueError(f'Non-finite log likelihood at iteration {n}, guess: {list(P_n)}')
@@ -90,9 +94,35 @@ def train_gauss_process(train_data, beta_mean=1, kernel_name='RBF_Gauss',
         if n % every_n_iter == 0:
             print(f'ADAM iteration {n:5d}: NLL = {NLL_n:.8e}, ||grad(NLL)|| = {grad_norm_n:.5e}')
         
+        if grad_norm_n <= tol:
+            break
+        
         updates, opt_state = optimiser.update(grad_n, opt_state, P_n)
         P_n = optax.apply_updates(P_n, updates)
         n += 1
+    
+    # if the maximum number of iterations was reached, last updated P_n have 
+    # not been evaluated
+    if n == max_iter:
+        NLL_n, grad_n = NLL_and_grad(P_n)
+        if ~jnp.isfinite(NLL_n):
+            raise ValueError(
+                f'Non-finite log likelihood at iteration {n}, '
+                f'guess: {list(P_n)}'
+            )
+        if ~(jnp.isfinite(grad_n).all()):
+            raise ValueError(
+                f'Non-finite log likelihood gradient at iteration {n}, '
+                f'guess: {list(P_n)}'
+            )
+        grad_norm_n = jnp.linalg.norm(grad_n)
+        history['P'] = history['P'].at[n].set(jnp.exp(P_n))
+        history['minus_log_likelihood'] = (
+            history['minus_log_likelihood'].at[n].set(NLL_n)
+        )
+        history['grad'] = history['grad'].at[n].set(grad_n)
+        history['grad_norm'] = history['grad_norm'].at[n].set(grad_norm_n)
+    
     
     if grad_norm_n > tol:
         converged = False
@@ -131,9 +161,8 @@ def train_gauss_process(train_data, beta_mean=1, kernel_name='RBF_Gauss',
                               log_likelihood=log_likelihood,
                               beta_mean=beta_mean, training_covariance=Sigma,
                               parameters=tuple(P_n_opt),
-                              normalisation_mean=float(u_mean),
-                              normalisation_std=float(u_std)
-                              )
+                              normalisation_mean=float(train_data.sol_mean),
+                              normalisation_std=float(train_data.sol_std))
     
     # for the function checking the result
     # NB: jac contains the gradient of the LOG function w.r.t. the LOGS of the
@@ -146,6 +175,47 @@ def train_gauss_process(train_data, beta_mean=1, kernel_name='RBF_Gauss',
                                    message=message, history=history)
     
     return GP, result
+
+
+def predict(GP, data, construct_full_cov=False):
+    U_train = GP.data.sol_normalised
+    # new data normalise using the same scaling factors of the training data
+    U = (data.sol - GP.normalisation_mean) / GP.normalisation_std
+
+    # cross-covariance K* = K(U*, U_train), shape (N, N_train)
+    amp_kern, len_kern, _ = GP.parameters
+    K_star = GP.kernel(U, U_train, (amp_kern, len_kern))
+    # mu_star = mu_beta + K* [Sigma^-1 (beta - mu_beta)] = mu_beta + K* alpha
+    mu_star = GP.beta_mean + K_star @ GP.alpha
+    #mu_star = mean.reshape(data.sol.shape)
+
+    # by decomposing Sigma using Cholesky as Sigma = RR^T, the 2nd term in
+    #   C* = K** - K* Sigma^-1 K*^T
+    # becomes 
+    #   K* Sigma^-1 K*^T = K* (RR^T)^-1 K*^T = K* ((R^T)^-1 R^-1) K*^T
+    #   = K* (R^T)^-1 R^-1 K*^T = (R^-1 K*^T)^T (R^-1 K*^T) = A^T A
+    # calculate A as the solution of the system RA = K*
+    A = jsl.solve_triangular(GP.training_covariance_cholesky, K_star.T, lower=True)
+
+    if construct_full_cov:
+        K_star_star = GP.kernel(U, U, (amp_kern, len_kern))
+        C_star = K_star_star - A.T @ A
+        var_mu = jnp.diag(C_star)
+    else:
+        # calculate the prior variance at every *-point without constructing
+        # the full covariance matrix => calculate the standard deviations in
+        # C* => extract diagonal terms 
+        # diag(C*) = diag(K**) - diag(K* Sigma^-1 K*^T)
+        # diag(K**) = K(U*_i, U*_i) = amp**2 for RBF kernel
+        diag_K_star_star = amp_kern**2
+        # diag(K* Sigma^-1 K*^T) = diag(A^T A) = [ ||A[:,1]||^2 ... ||A[:,N]||^2 ]^T
+        # (i.e. the i-th element is the squared norm of the i-th column of A)
+        diag_AtA = jnp.sum(A**2, axis=0)
+        var_mu = diag_K_star_star - diag_AtA
+        C_star = None
+    std_mu = jnp.sqrt(var_mu)
+    
+    return mu_star, std_mu, C_star
 
 
 def kernel(x, z, name, params):
