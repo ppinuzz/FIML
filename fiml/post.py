@@ -15,6 +15,7 @@ import fiml.fiml as fiml
 from prettytable import PrettyTable
 import numpy as np
 import scipy.optimize as sciopt
+from dataclasses import replace
 
 
 
@@ -340,6 +341,76 @@ def compare_prior_posterior(prior, post=None, exp=None, MAP=None, ax_sol=2, N_si
             aux.save_fig(fig, fig_file.name, fig_file.parent)
 
 
+def check_theta_fitting(sol_exact, opts, cost_obj, MAP, C_beta_obs=None, PLOT=True, 
+                        fig_file=None):
+
+    if sol_exact.t.size == 1:
+        STEADY = True
+        idx_time = -1
+    else:
+        STEADY = False
+        aux.warning('Unsteady data, but not time instant provided: will plot the last one...')
+        idx_time = -1
+    # signature: beta(theta, u=None, x=None, t=None)
+    beta_fun, beta_params = betamod.parametrise_beta(opts, sol_exact.x, 
+                                                     sol_exact.t, STEADY)
+    
+    # fit beta = beta(theta) to the exact values beta_exact using least squares
+    theta_fit, err_rel_fit = check_parametrisation_fitness(sol_exact, opts, 
+                                                           PLOT=True, fig_file=None)
+    beta_fit = beta_fun(theta_fit, u=sol_exact.solution, x=sol_exact.x, t=sol_exact.t)
+    # fit beta using the same loss function as the field inversion code
+    fitting_W, fitting_W0 = find_theta_exact_from_cost_function(
+                                            sol_exact, opts, cost_obj, 
+                                            C_beta_obs=C_beta_obs, PLOT=True, 
+                                            fig_file=None)
+    theta_cost_fun_W = fitting_W[0]
+    theta_cost_fun_W0 = fitting_W0[0]
+    beta_cost_fun_W = beta_fun(theta_cost_fun_W, u=sol_exact.solution, x=sol_exact.x, t=sol_exact.t)
+    beta_cost_fun_W0 = beta_fun(theta_cost_fun_W0, u=sol_exact.solution, x=sol_exact.x, t=sol_exact.t)
+    
+    
+    
+    if STEADY:
+        theta_report = PrettyTable()
+        time_str = f"at t = {sol_exact.t[idx_time]} s" if not STEADY else ''
+        theta_report.title = f'Theta coefficients comparison {time_str}'
+        theta_report.field_names = ['Index', 'Prior', 'Beta fitting', 'Minimising J', 'Minimising J (W=0)', 'MAP']
+        for i, theta_i in enumerate(cost_obj.theta_prior):
+            theta_report.add_row([i+1, f'{cost_obj.theta_prior[i]:+.5e}',
+                                  f'{theta_fit[i]:+.5e}', f'{theta_cost_fun_W[i]:+.5e}',
+                                  f'{theta_cost_fun_W0[i]:+.5e}', f'{MAP.theta[i]:+.5e}'])
+        aux.check_msg(theta_report.get_string())
+    
+    if PLOT:
+        fig = plt.figure()
+        plt.plot(sol_exact.x, beta_fit[:,idx_time], label=r'Fit $J = J_\mathrm{fit}$ using $z$')
+        plt.plot(sol_exact.x, beta_cost_fun_W[:,idx_time], label=r'Fit $J = J_\mathrm{fit} + WJ_\mathrm{reg}$, $W \neq 0$')
+        plt.plot(sol_exact.x, beta_cost_fun_W0[:,idx_time], label=r'Fit $J = J_\mathrm{fit} + WJ_\mathrm{reg}$, $W = 0$')
+        plt.plot(sol_exact.x, sol_exact.beta[:,idx_time], label='Exact')
+        plt.xlabel('$x$ [-]')
+        plt.ylabel(r'$\beta$ [-]')
+        plt.autoscale(enable=True, axis='x', tight=True)
+        plt.legend()
+        plt.show(block=False)
+        if fig_file is not None:
+            aux.save_fig(fig, f'{fig_file.name}_betaFitComparison', fig_file.parent)
+        
+        fig_err = plt.figure()
+        plt.plot(sol_exact.x, 100*err_rel_fit[:,idx_time], label=r'Fit $J = J_\mathrm{fit}$')
+        plt.plot(sol_exact.x, 100*fitting_W[1][:,idx_time], label=r'Fit $J = J_\mathrm{fit} + WJ_\mathrm{reg}$, $W \neq 0$')
+        plt.plot(sol_exact.x, 100*fitting_W0[1][:,idx_time], label=r'Fit $J = J_\mathrm{fit} + WJ_\mathrm{reg}$, $W = 0$')
+        plt.xlabel('$x$ [-]')
+        plt.ylabel(r'$(\beta - \beta_\mathrm{ex})/\beta_\mathrm{ex}$ [\%]')
+        plt.autoscale(enable=True, axis='x', tight=True)
+        plt.legend()
+        plt.show(block=False)
+        if fig_file is not None:
+            aux.save_fig(fig_err, f'{fig_file.name}_betaError', fig_file.parent)
+    
+    return theta_cost_fun_W, theta_cost_fun_W0
+
+
 def check_parametrisation_fitness(sol_exact, opts, PLOT=True, fig_file=None):
     
     if sol_exact.t.size == 1:
@@ -459,37 +530,7 @@ def check_parametrisation_fitness(sol_exact, opts, PLOT=True, fig_file=None):
                   f'{100*jnp.max(jnp.abs(rel_err_beta)):.2f}%')
     aux.check_msg(f'Mean absolute relative beta error   : {100*avg_rel_err:.2f}%')
     
-    if STEADY:
-        theta_report = PrettyTable()
-        time_str = f"at t = {sol_exact.t[idx_time]} s" if not STEADY else ''
-        theta_report.title = f'Theta coefficients comparison {time_str}'
-        theta_report.field_names = ['Index', 'Fit from beta']
-        for i, theta_i in enumerate(theta):
-            theta_report.add_row([i+1, f'{theta_i:+.5e}'])
-        aux.check_msg(theta_report.get_string())
-    
-    if PLOT:
-        fig = plt.figure()
-        plt.plot(sol_exact.x, sol_exact.beta[:,idx_time], label='Exact')
-        plt.plot(sol_exact.x, beta_fit[:,idx_time], label='Fitted')
-        plt.xlabel('$x$ [-]')
-        plt.ylabel(r'$\beta$ [-]')
-        plt.autoscale(enable=True, axis='x', tight=True)
-        plt.legend()
-        plt.show(block=False)
-        if fig_file is not None:
-            aux.save_fig(fig, fig_file.name, fig_file.parent)
-        
-        fig_err = plt.figure()
-        plt.plot(sol_exact.x, 100*err_rel[:,idx_time])
-        plt.xlabel('$x$ [-]')
-        plt.ylabel(r'$|(\beta - \beta_\mathrm{ex})/\beta_\mathrm{ex}|$ [\%]')
-        plt.autoscale(enable=True, axis='x', tight=True)
-        plt.show(block=False)
-        if fig_file is not None:
-            aux.save_fig(fig_err, f'{fig_file.name}_error', fig_file.parent)
-    
-    return theta
+    return theta, err_rel
 
 
 def find_theta_exact_from_cost_function(sol_exact, opts, cost_obj, C_beta_obs=None, 
@@ -526,16 +567,30 @@ def find_theta_exact_from_cost_function(sol_exact, opts, cost_obj, C_beta_obs=No
         beta_theta_vet = jnp.ravel(beta_theta, order='F')
         return beta_theta_vet, jnp.asarray(True)
     
-    def cost_function(theta):
+    # same cost function as the field inversion problem
+    theta_fit_W, err_rel_W = _minimise_cost_function_fitting(sol_exact, cost_obj, 
+                                                             beta_fun, beta_theta, 
+                                                             C_beta_obs, W_reg=cost_obj.W_reg)
+    # idem, but regularisation term set to 0
+    theta_fit_W0, err_rel_W0 = _minimise_cost_function_fitting(sol_exact, cost_obj, 
+                                                               beta_fun, beta_theta, 
+                                                               C_beta_obs, W_reg=0)
+    
+    return (theta_fit_W, err_rel_W), (theta_fit_W0, err_rel_W0)
+
+
+def _minimise_cost_function_fitting(sol_exact, cost_obj, beta_fun, beta_theta, 
+                                    C_beta_obs, W_reg):
+    def cost_function_W(theta):
         return fiml.cost_function(theta, d=jnp.ravel(sol_exact.beta, order='F'), 
                                   h_theta=beta_theta, Cm=C_beta_obs, 
                                   C_theta=cost_obj.C_theta,
                                   theta_prior=cost_obj.theta_prior, 
-                                  weight_reg=cost_obj.W_reg)
+                                  weight_reg=W_reg)
     cost_and_grad = jax.jit(
                             # 0: scalar cost, 1: boolean success flag
                             # differentiate only w.r.t. the cost
-                            jax.value_and_grad(lambda theta: cost_function(theta)[0])
+                            jax.value_and_grad(lambda theta: cost_function_W(theta)[0])
                             )
     # SciPy interface
     def cost_and_grad_scipy(theta):
@@ -552,25 +607,22 @@ def find_theta_exact_from_cost_function(sol_exact, opts, cost_obj, C_beta_obs=No
     beta_fit = beta_fun(theta_fit, u=sol_exact.solution, x=sol_exact.x, t=sol_exact.t)
     
     err_beta = beta_fit - sol_exact.beta
+    err_rel = err_beta / sol_exact.beta
     err_L2 = jnp.linalg.norm(err_beta) / jnp.linalg.norm(sol_exact.beta)
 
-    aux.check_msg(f'Final cost function value: {opt.fun:.5e}\n'
+    aux.check_msg(f'Regularisation weight: {W_reg}\n'
+                  f'Final cost function value: {opt.fun:.5e}\n'
                   f'Gradient norm: {np.linalg.norm(opt.jac):.5e}\n'
                   f'Relative L2 beta error: {100*err_L2:.5f}%')
     
-    if PLOT:
-        fig = plt.figure()
-        plt.plot(sol_exact.x, sol_exact.beta[:, idx_time], label=r'Exact $\beta$')
-        plt.plot(sol_exact.x, beta_fit[:, idx_time], '--', label=r'Fitted $\beta$')
-        plt.xlabel(r'$x$ [-]')
-        plt.ylabel(r'$\beta$ [-]')
-        plt.autoscale(enable=True, axis='x', tight=True)
-        plt.legend()
-        if fig_file is not None:
-            aux.save_fig(fig, fig_file.name, fig_file.parent)
-        plt.show(block=False)
+    # J = J_fitting + W_reg * J_regularisation
+    J_fit = fiml._quadratic_form(jnp.ravel(err_beta, order='F'), C_beta_obs)
+    J_reg = fiml._quadratic_form(theta_fit-cost_obj.theta_prior, cost_obj.C_theta)
+    aux.check_msg(f'Cost function breakdown (W_reg = {W_reg})): \n'
+                  f'\tFitting term J_fit                : {J_fit}\n'
+                  f'\tRegularisation term W_reg*J_reg   : {W_reg*J_reg} (J_reg: {J_reg})')
     
-    return theta_fit
+    return theta_fit, err_rel
 
 
 def plot_convergence_history(opt_obj, fig_file=None):

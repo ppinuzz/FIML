@@ -18,6 +18,7 @@ import scipy.optimize as sciopt
 import h5py
 import cloudpickle
 import pickle
+from dataclasses import replace
 
 import fiml.fiml as fiml
 import fiml.auxiliaries as aux
@@ -321,6 +322,15 @@ def field_inversion(exp_data, problem, cost_fun_obj, beta_opts, analysis_obj,
         aux.check_optimiser_results(opt)
         
         theta_MAP = opt.x
+        # J = J_fitting + W_reg * J_regularisation
+        # set W_reg = 0 to obtain the fitting cost only
+        cost_term_fitting = replace(FIML.cost, W_reg=0)
+        J_fit = cost_term_fitting(theta_MAP)[0]
+        J_reg = FIML.cost(theta_MAP)[0] - J_fit
+        aux.check_msg('Cost function breakdown: \n'
+                      f'\tFitting term J_fit        : {J_fit}\n'
+                      f'\tRegularisation term J_reg : {J_reg}')
+        
         _, sol_MAP, max_res_MAP, success_MAP = run_solver_case(None, theta_MAP, problem.solver_fun, 
                                                 *problem.solver_args(beta_fun), out_dir=None)
         
@@ -351,9 +361,9 @@ def field_inversion(exp_data, problem, cost_fun_obj, beta_opts, analysis_obj,
                                             PLOT=run_opts.plot)
     
         if run_opts.check_outputs and exact_sol is not None:
-            # check if the parametrisation is able to reproduce the exact beta
-            theta_ex = post.check_parametrisation_fitness(exact_sol, beta_opts,
-                                                          fig_file=analysis_obj.files.output_dir/'checkBetaParam')
+            theta_fit_W, theta_fit_W0 = post.check_theta_fitting(exact_sol, beta_opts, cost_fun_obj, 
+                                                     FIML.MAP, PLOT=run_opts.plot, 
+                                                     fig_file=analysis_obj.files.output_dir/'checkTheta')
     
             run_solver_fun = lambda theta_ex: run_solver_case(None, theta_ex, 
                                                 problem.solver_fun, 
@@ -361,12 +371,7 @@ def field_inversion(exp_data, problem, cost_fun_obj, beta_opts, analysis_obj,
                                                 out_dir=None)[1:]
             # solve the PDE with the "exact" value of theta => you should get the
             # exact solution
-            post.check_exact_beta_PDE(theta_ex, run_solver_fun, exact_sol, problem)
-            # find theta_exact passing through the same cost function, BUT 
-            # starting from beta_exact, not u_exact => remove impact of PDE 
-            post.find_theta_exact_from_cost_function(exact_sol, beta_opts, cost_fun_obj,
-                                                     PLOT=run_opts.plot,
-                                                     fig_file=analysis_obj.files.output_dir/'checkThetaExact')
+            post.check_exact_beta_PDE(theta_fit_W, run_solver_fun, exact_sol, problem)
     
         
         #%% CALCULATE COVARIANCE OF THE POSTERIOR (HESSIAN)
