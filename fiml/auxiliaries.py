@@ -190,7 +190,7 @@ def sample_solution(solution, x_mesh=None, t_mesh=None, x_probes=None, t_probes=
         sol_sampled = None
     # remove only the dimensions introduced for scalar coordinates
     if scalar_t:
-        sol_sampled = sol_sampled[0,:]
+        sol_sampled = sol_sampled[0,...]
     if scalar_x:
         sol_sampled = sol_sampled[...,0]
     return sol_sampled

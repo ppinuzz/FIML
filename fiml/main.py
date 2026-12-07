@@ -263,10 +263,11 @@ def field_inversion(exp_data, problem, cost_fun_obj, beta_opts, analysis_obj,
             # [t^k, u_1^k, ...m u_Np^k]     Np = N. of probes
             sol_probes = aux.sample_solution(sol, x_mesh=x_mesh, t_mesh=t_mesh, 
                                              x_probes=exp_data.x, t_probes=exp_data.t)
-            # create a column vector of column vectors to gather the entire solution
-            # as [u(x,t^0), ..., u(x,t^Nt)] => flatten array in column-major order 
-            # (Fortran-style) 
-            sol_vet = jnp.ravel(sol_probes.T)
+            # column vector of column vectors:
+            #   d = [u(t0), u(t1), ...]^T,
+            # where
+            #   u(t^k) = [u(x0,t^k), u(x1,t^k), ...]^T
+            sol_vet = jnp.ravel(sol_probes, order='C')
             return sol_vet, success
         
         cost_fun_obj.h_theta = h_theta

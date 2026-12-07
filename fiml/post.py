@@ -17,10 +17,11 @@ from prettytable import PrettyTable
 
 def check_experiments_in_sigma_band(sol, exp, ax_sol=2, N_sigma=2, t_plot=None, 
                                     fig_file=None, PLOT=True, VIDEO=False):
-    # HACK: assicurati nel solver the la dimensione sia (Nt, Nx, N_sample),
-    # non qui
+    # shape: (Nt, Nx, N_sampling) -> make sure there's a 3d dimension is the
+    # user passes only a single solution, rather than a full set of samples
+    # -> (Nt, Nx, 1)
     if sol.solution.ndim != 3:
-        sol_values = sol.solution[jnp.newaxis, ...]
+        sol_values = sol.solution[..., jnp.newaxis]
     else:
         sol_values = sol.solution
     # for each space-time point, calculate the sample mean of the solutions
@@ -190,13 +191,15 @@ def compare_exact_beta(sol_objs, exact_sol, t_plot=None, fig_file=None,
         min_err = tmp_min if tmp_min < min_err else min_err
         tmp_max = jnp.max(jnp.concatenate((jnp.ravel(err_beta), jnp.ravel(err_sol))))
         max_err = tmp_max if tmp_max > max_err else max_err
-        # average of the relative errors, in modulus
-        MAE_err_t = jnp.mean(jnp.abs(err_beta[idx_plot_beta]))
+        max_err_t = jnp.max(err_beta[:, idx_plot_beta])
+        min_err_t = jnp.min(err_beta[:, idx_plot_beta])
+        # average of the relative errors, in modulus, shape (Nt, )
+        MAE_err_t = jnp.mean(jnp.abs(err_beta[:, idx_plot_beta]))
         aux.check_msg(f'Beta object: {beta_labels[i]}\n'
                       f'At t = {t_beta_plot:.5f}:\n'
                       f'\tAverage of the relative errors, in modulus: {100*MAE_err_t:.2f}%\n'
-                      f'\tMaximum error: {100*jnp.max(err_beta[idx_plot_beta]):.2f}%\n'
-                      f'\tMinimum error: {100*jnp.min(err_beta[idx_plot_beta]):.2f}%')
+                      f'\tMaximum error: {100*max_err_t:.2f}%\n'
+                      f'\tMinimum error: {100*min_err_t:.2f}%')
     
         if PLOT:
             line, = ax_beta.plot(exact_sol.x, beta_xt[:,idx_plot_beta], 
@@ -260,15 +263,16 @@ def compare_prior_posterior(prior, post=None, exp=None, MAP=None, ax_sol=2, N_si
         if ~jnp.all(jnp.isclose(prior.t, post.t)):
             raise ValueError('Time mesh of prior and posterior samples are different')
     
-    # HACK: assicurati nel solver the la dimensione sia (Nt, Nx, N_sample),
-    # non qui
+    # shape: (Nt, Nx, N_sampling) -> make sure there's a 3d dimension is the
+    # user passes only a single solution, rather than a full set of samples
+    # -> (Nt, Nx, 1)
     if prior.solution.ndim != 3:
-        prior_sol = prior.solution[jnp.newaxis, ...]
+        prior_sol = prior.solution[..., jnp.newaxis]
     else:
         prior_sol = prior.solution
     if post is not None:
         if post.solution.ndim != 3:
-            posterior_sol = post.solution[jnp.newaxis, ...]
+            posterior_sol = post.solution[..., jnp.newaxis]
         else:
             posterior_sol = post.solution
     # for each space-time point, calculate the sample mean of the solutions
@@ -345,8 +349,6 @@ def check_parametrisation_fitness(sol_exact, opts, PLOT=True, fig_file=None):
     # signature: beta(theta, u=None, x=None, t=None)
     beta_fun, beta_params = betamod.parametrise_beta(opts, sol_exact.x, 
                                                      sol_exact.t, STEADY)
-    
-    # check beta ordering: it should be (Nt, Nx)^T, i.e. (Nx, Nt)
     Nx = sol_exact.x.size
     Nt = sol_exact.t.size
     
@@ -405,8 +407,8 @@ def check_parametrisation_fitness(sol_exact, opts, PLOT=True, fig_file=None):
             # theta: (N_theta, 1) -> (N_theta, )
             theta = jnp.ravel(theta)
         case 'RBF_Gauss_u' | 'RBF_Gauss_u_softplus' | 'RBF_Gauss_uu':
-            # shape: (Nx, N_RBF, N_t)
             N_RBF = beta_params['N_params']
+            # shape: (Nx, N_RBF, N_t)
             if opts['model'] == 'RBF_Gauss_uu':
                 Phi = betamod._RBF_Gauss_uu_Phi(sol_exact.solution, 
                                                 beta_params['u_c'], 
@@ -415,19 +417,21 @@ def check_parametrisation_fitness(sol_exact, opts, PLOT=True, fig_file=None):
                 Phi = betamod._RBF_Gauss_u_Phi(sol_exact.x, beta_params['x_c'], 
                                                sol_exact.solution, 
                                                opts['shape_factor'])
-            # at each time instant, the N_RBF equations holds:
+            # at each time instant, Nx equations holds:
             #   Phi[:,:,k] * theta = z[:,k]
+            # where theta has N_RBF unknowns => 
             # since theta is always the same, it can be rewritten by stacking
             # in columns all the equations
-            #   [  Phi[:,:,1]  ]           [  z[:,1].T  ]
-            #   [  Phi[:,:,2]  ] * theta = [  z[:,2].T  ]
-            #         ...                  [     ...    ]
-            #   [  Phi[:,:,Nt] ]           [  z[:,Nt].T ]
-            # reorder the axes so that it has shape (Nx, Nt, N_RBF)
-            Phi_eq = jnp.transpose(Phi, (0, 2, 1))
+            #   [   Phi[:,:,0]    ]           [   z[:,0]   ]
+            #   [   Phi[:,:,1]    ] * theta = [   z[:,1]   ]
+            #   [     ...         ]           [     ...    ]
+            #   [  Phi[:,:,Nt-1]  ]           [  z[:,Nt-1] ]
+            # reorder the axes: (Nx, N_RBF, Nt) -> (Nt, Nx, N_RBF)
+            Phi_eq = jnp.transpose(Phi, (2, 0, 1))
             # and regroup them along the 3rd axis
             Phi_eq = jnp.reshape(Phi_eq, (Nx*Nt, N_RBF))
-            z_eq = jnp.ravel(z_exact, order='C')
+            # (Nx, Nt) -> (Nt*Nx, )
+            z_eq = jnp.ravel(z_exact, order='F')
             theta = jnp.linalg.lstsq(Phi_eq, z_eq)[0]
             # theta: (N_theta, 1) -> (N_theta, )
             theta = jnp.ravel(theta)
@@ -455,8 +459,8 @@ def check_parametrisation_fitness(sol_exact, opts, PLOT=True, fig_file=None):
     if STEADY:
         theta_report = PrettyTable()
         time_str = f"at t = {sol_exact.t[idx_time]} s" if not STEADY else ''
-        theta_report.title = f'Theta coefficients {time_str}'
-        theta_report.field_names = ['Index', 'Value']
+        theta_report.title = f'Theta coefficients comparison {time_str}'
+        theta_report.field_names = ['Index', 'Fit from beta']
         for i, theta_i in enumerate(theta):
             theta_report.add_row([i+1, f'{theta_i:+.5e}'])
         aux.check_msg(theta_report.get_string())
@@ -539,17 +543,17 @@ def check_exact_beta_PDE(theta_ex, run_solver, sol_exact, problem, PLOT=True,
         # the y-axis
         # aspect='auto' stretches the pixels, making them non-square => not
         # relevant here, since the 2 dimensions are not compatible (time-space)
-        im = ax.imshow(jnp.abs(delta), cmap='hot', extent=[sol_exact.x[0], sol_exact.x[-1], 
-                                                           sol_exact.t[0], sol_exact.t[-1]],
-                       origin='upper', aspect='auto')
-        ax.set_xlabel('$t$ [-]')
-        ax.set_ylabel('$x$ [-]')
+        im = ax.imshow(jnp.abs(delta), cmap='hot', extent=[problem.x_mesh[0], problem.x_mesh[-1], 
+                                                           problem.t_mesh[0], problem.t_mesh[-1]],
+                       origin='lower', aspect='auto')
+        ax.set_xlabel('$x$ [-]')
+        ax.set_ylabel('$t$ [-]')
         ax.set_title(r'Solution at $\theta = \theta_\mathrm{fit}$ vs experiment')
         col_bar = fig_delta.colorbar(im, ax=ax)
         col_bar.set_label(r'$|u_\mathrm{ex} - u(\theta_\mathrm{fit})|$ [-]')
         if fig_file is not None:
             # plt.imshow() doesn't return a Figure, but an Axes object
-            aux.save_fig(fig_delta.figure, f'{fig_file.name}_delta', fig_file.parent)
+            aux.save_fig(fig_delta, f'{fig_file.name}_delta', fig_file.parent)
         plt.show(block=False)
         
         if t_plot is None:

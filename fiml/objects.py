@@ -112,6 +112,9 @@ class _Solution:
         self.x = jnp.ravel(jnp.asarray(self.x))
         self.t = jnp.ravel(jnp.asarray(self.t))
         self.solution = jnp.asarray(self.solution)
+        if self.solution.shape != (self.t.size, self.x.size):
+            raise ValueError('Shape error: solution should have shape (Nt,Nx) = '
+                            f'({self.t.size}, {self.x.size}), not {self.solution.shape}')
         if self.beta is not None:
             self.beta = jnp.asarray(self.beta)
             if self.beta.shape != (self.x.size, self.t.size):
@@ -171,7 +174,7 @@ class SamplingResult:
             self.beta_orig = jax.vmap(lambda theta, u: beta_fun(theta, u=u),
                                     # theta is a row vector of columns => pick 
                                     # one column of theta at a time => index 1
-                                    # u is ordered as a (Nx, Nt, N_samples) 
+                                    # u is ordered as a (Nt, Nx, N_samples) 
                                     # matrix => calculate beta for each sample 
                                     # solution => index 2
                                     in_axes=(1, 2),
@@ -233,9 +236,11 @@ class CostFunction:
     
     def __call__(self, theta):
         # cost, success = fiml.cost_function(...)
-        # pass data as a column vector of column vectors => (...).T has shape
-        # (N,1), unravel it to pass it as (N, )
-        return fiml.cost_function(theta, d=jnp.ravel(self.data.solution.T), 
+        # pass data as a column vector of column vectors:
+        #   d = [u(t0), u(t1), ...]^T,
+        # where
+        #   u(t^k) = [u(x0,t^k), u(x1,t^k), ...]^T
+        return fiml.cost_function(theta, d=jnp.ravel(self.data.solution, order='C'), 
                                   h_theta=self.h_theta,
                                   Cm=self.C_data, C_theta=self.C_theta,
                                   theta_prior=self.theta_prior, weight_reg=self.W_reg)

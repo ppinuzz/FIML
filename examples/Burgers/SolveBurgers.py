@@ -151,9 +151,10 @@ if SOLVE:
     ux = ux.at[:, -1].set(
             (3*sol_var_nu[:, -1] - 4*sol_var_nu[:, -2] + sol_var_nu[:, -3]) / (2*dx)
         )
-    beta_eval = jax.vmap(
-                    lambda t, u, ux_t: cfg.beta(x_mesh, t, u, ux_t, None)
-                    )(t_mesh, sol_var_nu, ux)
+    beta_eval = jax.vmap(lambda t, u, ux_t: cfg.beta(x_mesh, t, u, ux_t, None),
+                         # 
+                         in_axes=0, out_axes=1
+                         )(t_mesh, sol_var_nu, ux)
     
     #%% SAVE DATA
     
@@ -296,7 +297,7 @@ if not STEADY and VIDEO:
         # stop animation if the user closed the window
         if not plt.fignum_exists(fig.number):
             break
-        line.set_ydata(beta_eval[j,:])
+        line.set_ydata(beta_eval[:,j])
         fig.canvas.draw_idle()
         #fig.canvas.flush_events()
         #plt.pause(0.0000001)
