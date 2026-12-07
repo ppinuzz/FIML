@@ -362,6 +362,11 @@ def field_inversion(exp_data, problem, cost_fun_obj, beta_opts, analysis_obj,
             # solve the PDE with the "exact" value of theta => you should get the
             # exact solution
             post.check_exact_beta_PDE(theta_ex, run_solver_fun, exact_sol, problem)
+            # find theta_exact passing through the same cost function, BUT 
+            # starting from beta_exact, not u_exact => remove impact of PDE 
+            post.find_theta_exact_from_cost_function(exact_sol, beta_opts, cost_fun_obj,
+                                                     PLOT=run_opts.plot,
+                                                     fig_file=analysis_obj.files.output_dir/'checkThetaExact')
     
         
         #%% CALCULATE COVARIANCE OF THE POSTERIOR (HESSIAN)

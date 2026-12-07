@@ -11,7 +11,10 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import fiml.auxiliaries as aux
 import fiml.beta as betamod
+import fiml.fiml as fiml
 from prettytable import PrettyTable
+import numpy as np
+import scipy.optimize as sciopt
 
 
 
@@ -487,6 +490,87 @@ def check_parametrisation_fitness(sol_exact, opts, PLOT=True, fig_file=None):
             aux.save_fig(fig_err, f'{fig_file.name}_error', fig_file.parent)
     
     return theta
+
+
+def find_theta_exact_from_cost_function(sol_exact, opts, cost_obj, C_beta_obs=None, 
+                                        PLOT=True, fig_file=None):
+    if sol_exact.t.size == 1:
+        STEADY = True
+        idx_time = -1
+    else:
+        STEADY = False
+        aux.warning('Unsteady data, but not time instant provided: will plot the last one...')
+        idx_time = -1
+    
+    if C_beta_obs is None:
+        C_beta_obs = cost_obj.C_data
+    if cost_obj.theta_prior.shape != (cost_obj.theta_prior.size, ):
+        raise ValueError('cost_obj.theta_prior should have shape (N,)!')
+    
+    # signature: beta(theta, u=None, x=None, t=None), shape (Nx, Nt)
+    beta_fun, beta_params = betamod.parametrise_beta(opts, sol_exact.x, 
+                                                     sol_exact.t, STEADY)
+    
+    
+    # in the cost function for theta, the 1st term is
+    #   J_fit = 0.5 (d - u(theta))^T C_data^-1 (d - u(theta))
+    # where u(data) returns the u at specified location as functions of theta
+    # => emulate the function (which is just beta(theta), BUT returns also a
+    # sucess flag - always True here, since there's no PDE solver that can fail)
+    def beta_theta(theta):
+        beta_theta = beta_fun(theta, u=sol_exact.solution, x=sol_exact.x,
+                              t=sol_exact.t)
+        # (Nt, Nx) => (NtNt, ), ordered as a column vector of column vectors,
+        # each related to a single time instant: [beta(t0), beta(t1), ...]^T,
+        # where beta(t0) = [beta(x0,t0), beta(x1,t0), ..., beta(xN-1,t0)]^T
+        beta_theta_vet = jnp.ravel(beta_theta, order='F')
+        return beta_theta_vet, jnp.asarray(True)
+    
+    def cost_function(theta):
+        return fiml.cost_function(theta, d=jnp.ravel(sol_exact.beta, order='F'), 
+                                  h_theta=beta_theta, Cm=C_beta_obs, 
+                                  C_theta=cost_obj.C_theta,
+                                  theta_prior=cost_obj.theta_prior, 
+                                  weight_reg=cost_obj.W_reg)
+    cost_and_grad = jax.jit(
+                            # 0: scalar cost, 1: boolean success flag
+                            # differentiate only w.r.t. the cost
+                            jax.value_and_grad(lambda theta: cost_function(theta)[0])
+                            )
+    # SciPy interface
+    def cost_and_grad_scipy(theta):
+        cost, grad = cost_and_grad(jnp.asarray(theta))
+        return float(cost), np.asarray(grad)
+    
+    print('Fitting exact beta by minimising full cost function J_fit + J_reg...')
+    opt = sciopt.minimize(cost_and_grad_scipy, x0=np.asarray(cost_obj.theta_prior),
+                          jac=True, method='BFGS', options={'maxiter': 5000, 'gtol': 1e-5,
+                                                            'xrtol': 1e-12}
+                          )
+    aux.check_optimiser_results(opt)
+    theta_fit = jnp.asarray(opt.x)
+    beta_fit = beta_fun(theta_fit, u=sol_exact.solution, x=sol_exact.x, t=sol_exact.t)
+    
+    err_beta = beta_fit - sol_exact.beta
+    err_L2 = jnp.linalg.norm(err_beta) / jnp.linalg.norm(sol_exact.beta)
+
+    aux.check_msg(f'Final cost function value: {opt.fun:.5e}\n'
+                  f'Gradient norm: {np.linalg.norm(opt.jac):.5e}\n'
+                  f'Relative L2 beta error: {100*err_L2:.5f}%')
+    
+    if PLOT:
+        fig = plt.figure()
+        plt.plot(sol_exact.x, sol_exact.beta[:, idx_time], label=r'Exact $\beta$')
+        plt.plot(sol_exact.x, beta_fit[:, idx_time], '--', label=r'Fitted $\beta$')
+        plt.xlabel(r'$x$ [-]')
+        plt.ylabel(r'$\beta$ [-]')
+        plt.autoscale(enable=True, axis='x', tight=True)
+        plt.legend()
+        if fig_file is not None:
+            aux.save_fig(fig, fig_file.name, fig_file.parent)
+        plt.show(block=False)
+    
+    return theta_fit
 
 
 def plot_convergence_history(opt_obj, fig_file=None):
