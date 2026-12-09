@@ -41,6 +41,8 @@ from . import beta
 from . import objects
 from . import config
 from . import gaussproc
+from . import boipopt
+from . import wrapboipopt
 
 
 __version__ = '0.0.1'
