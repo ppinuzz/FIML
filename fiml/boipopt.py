@@ -20,6 +20,7 @@ import numpy as np
 from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import RBF
 from cyipopt import minimize_ipopt, CyIpoptEvaluationError
+from collections import Counter
 
 
 @jax.jit
@@ -761,42 +762,89 @@ def BO_IPOPT(f, bounds, g=None, h=None, jac=None, jac_g=None, jac_h=None,
                       'accepted': False
                       }
             local_results.append(record)
-            try:
-                sol = minimize_ipopt(local_f, x_initial, jac=jac, 
-                                     bounds=np.asarray(bounds),
-                                     constraints=constraints, tol=tol, 
-                                     options=options.copy())
-            # discard a local search that raises an evaluation error and 
-            # proceed to the next candidate
-            except CyIpoptEvaluationError as exc:
-                record['message'] = str(exc)
-                continue
-
-            record.update(x_final=np.asarray(sol.x).copy(), fun=float(sol.fun),
-                          success=bool(sol.success), status=int(sol.status),
-                          message=str(sol.message), nit=int(sol.nit), 
-                          nfev=int(sol.nfev), njev=int(sol.njev)
-                          )
-            x_star, f_star = sol.x, float(sol.fun)
-            
-            if (not sol.success or not jnp.isfinite(x_star).all()
-                    or not jnp.isfinite(f_star)
-                    or jnp.any(x_star < lb - feas_tol)
-                    or jnp.any(x_star > ub + feas_tol)):
-                continue
-            if g is not None:
+        if verbose:
+            print(f'\nBO iteration {k+1}/{K}, '
+                  f'local attempt {len(local_results)}')
+            print(f'Expected improvement: {record["EI"]:.6e}')
+            print(f'Initial guess: {x_initial}')
+        
+        try:
+            sol = minimize_ipopt(local_f, x_initial, jac=jac,
+                                 bounds=np.asarray(bounds),
+                                 constraints=constraints, tol=tol,
+                                 options=options.copy())
+        
+        except CyIpoptEvaluationError as exc:
+            record['message'] = str(exc)
+            record['rejection_reason'] = 'Evaluation exception'
+        
+            if verbose:
+                print(f'Local optimisation failed: {exc}')
+        
+            continue
+        
+        record.update(x_final=np.asarray(sol.x).copy(), fun=float(sol.fun),
+                      success=bool(sol.success), status=int(sol.status),
+                      message=str(sol.message), nit=int(sol.nit),
+                      nfev=int(sol.nfev), njev=int(sol.njev))
+        
+        x_star, f_star = sol.x, float(sol.fun)
+        
+        if verbose:
+            print(f'IPOPT success     : {sol.success}')
+            print(f'IPOPT status      : {sol.status}')
+            print(f'IPOPT message     : {sol.message}')
+            print(f'IPOPT iterations  : {sol.nit}')
+            print(f'Objective value   : {f_star:.8e}')
+            print(f'Final coefficients: {x_star}')
+        
+        reason = None
+        
+        if not sol.success:
+            reason = f'IPOPT did not converge: {sol.message}'
+        
+        elif not jnp.isfinite(x_star).all():
+            reason = 'Non-finite coefficients'
+        
+        elif not jnp.isfinite(f_star):
+            reason = 'Non-finite objective'
+        
+        elif jnp.any(x_star < lb - feas_tol):
+            reason = 'Lower bound violated'
+        
+        elif jnp.any(x_star > ub + feas_tol):
+            reason = 'Upper bound violated'
+        
+        try:
+            if reason is None and g is not None:
                 gv = jnp.asarray(g(x_star))
+        
                 if not jnp.isfinite(gv).all() or jnp.any(gv > feas_tol):
-                    continue
-            if h is not None:
+                    reason = 'Inequality constraints violated'
+        
+            if reason is None and h is not None:
                 hv = jnp.asarray(h(x_star))
+        
                 if not jnp.isfinite(hv).all() or jnp.any(jnp.abs(hv) > feas_tol):
-                    continue
-
-            if accept_solution is not None:
+                    reason = 'Equality constraints violated'
+        
+            if reason is None and accept_solution is not None:
                 if not accept_solution(sol):
-                    record['rejection_reason'] = 'Additional solution validation failed'
-                    continue
+                    reason = 'Additional solution validation failed'
+        
+        except CyIpoptEvaluationError as exc:
+            reason = f'Validation evaluation failed: {exc}'
+        
+        if reason is not None:
+            record['rejection_reason'] = reason
+        
+            if verbose:
+                print(f'Local solution REJECTED: {reason}')
+        
+            continue
+        
+        if verbose:
+            print('Local solution ACCEPTED')
             
             # Train on the local optimum, NOT on its initial guess
             X = jnp.vstack((X, x_star))
@@ -810,8 +858,24 @@ def BO_IPOPT(f, bounds, g=None, h=None, jac=None, jac_g=None, jac_h=None,
                 break
 
         if accepted < Nbc:
-            raise RuntimeError(f'Iteration {k + 1}: only {accepted}/{Nbc} '
-                               'successful feasible IPOPT solutions')
+        
+            rejected = Counter(
+                record.get('rejection_reason', 'Unknown reason')
+                for record in local_results
+                if record['iteration'] == k + 1
+                and not record['accepted']
+            )
+        
+            report = '\n'.join(
+                f'    {count:3d} : {reason}'
+                for reason, count in rejected.items()
+            )
+        
+            raise RuntimeError(
+                f'Iteration {k+1}: only {accepted}/{Nbc} '
+                'successful feasible IPOPT solutions.\n'
+                f'Rejection summary:\n{report}'
+            )
 
         history.append(float(best.fun))
         if verbose:

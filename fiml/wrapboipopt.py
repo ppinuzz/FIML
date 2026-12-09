@@ -25,7 +25,7 @@ def prior_factor(C_theta, N):
     aux.check_covariance_matrix(C)
     L = jnp.linalg.cholesky(C)
     if not bool(jnp.all(jnp.isfinite(L))):
-        raise ValueError('Prior covariance must be positive definite.')
+        raise ValueError('Prior covariance must be positive definite')
     return L
 
 
