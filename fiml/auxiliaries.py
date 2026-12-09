@@ -54,11 +54,28 @@ def check_msg(message):
 
 def check_optimiser_results(opt, SCIPY=True):
     success = True
-    check_msg(f'Cost function value at MAP point     : {opt.fun}\n'
-              f'Gradient norm at MAP point           : {jnp.linalg.norm(opt.jac)}\n'
-              f'Number of optimiser iterations       : {opt.nit}\n'
-              f'Number of cost function evaluations  : {opt.nfev}\n'
-              f'Number of Jacobian evaluations       : {opt.njev}')
+    
+    if 'bo_history' in opt:
+        check_msg(
+        f'Cost function value at MAP point       : {opt.fun}\n'
+        f'Gradient norm at MAP point             : {jnp.linalg.norm(opt.jac)}\n'
+        f'Iterations of best IPOPT search        : {opt.nit}\n'
+        f'Function evaluations of best search    : {opt.nfev}\n'
+        f'Gradient evaluations of best search    : {opt.njev}\n'
+        f'BO outer iterations                    : {len(opt.bo_history)}\n'
+        f'Local search attempts                  : {len(opt.local_results)}\n'
+        f'Initial GPR training points            : {opt.N0_actual}\n'
+        f'Cost-only evaluations                  : {opt.N_cost_only}\n'
+        f'Joint objective-gradient evaluations   : {opt.N_joint}\n'
+        f'Total new forward evaluation calls     : '
+        f'{opt.N_cost_only + opt.N_joint}')
+    else:
+        check_msg(f'Cost function value at MAP point     : {opt.fun}\n'
+                  f'Gradient norm at MAP point           : {jnp.linalg.norm(opt.jac)}\n'
+                  f'Number of optimiser iterations       : {opt.nit}\n'
+                  f'Number of cost function evaluations  : {opt.nfev}\n'
+                  f'Number of Jacobian evaluations       : {opt.njev}')
+    
     if not opt.success:
         success = False
         warning('Failed optimisation: the optimiser could not find the '
@@ -334,6 +351,9 @@ def print_optimiser_info(opts):
         case 'adam' | 'amsgrad':
             text += [f"Learning rate    : {opts['learning_rate']}",
                      f"Max. iterations  : {opts['max_iterations']}"]
+        case 'bo_ipopt':
+            text += [f'Max. local iterations: {opts["max_iterations"]}']
+            text += [f'{key}: {value}' for key, value in opts['bo_ipopt'].items()]
         case _:
             raise ValueError(f"Unknown adaptive optimiser '{opts['optimiser']}'")
     print('\n'.join(text))

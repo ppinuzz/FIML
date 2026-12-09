@@ -66,10 +66,41 @@ class Beta:
 
 
 @dataclass(frozen=True, slots=True)
+class BOIPOPTOptions:
+    m: float = 3.0
+    reuse_prior_samples: bool = True
+    N0: int = 10
+    Nc: int = 1000
+    Nbc: int = 1
+    K: int = 10
+    l: float | None = None
+    alpha: float = 0.1
+    xi: float = 0.01
+    tol: float = 1e-6
+    grad_tol: float = 1e-5
+    max_attempts: int = 20
+    normalize_y: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class Optimisation:
     optimiser: str = 'ADAM'
     learning_rate: float = 1e-3
     max_iterations: int = 10_000
+    
+    bo_ipopt: BOIPOPTOptions | None = None
+    def __post_init__(self):
+        if self.optimiser.lower() == 'bo_ipopt':
+            if isinstance(self.bo_ipopt, dict):
+                object.__setattr__(self, 'bo_ipopt', BOIPOPTOptions(**self.bo_ipopt))
+            elif self.bo_ipopt is None:
+                object.__setattr__(self, 'bo_ipopt', BOIPOPTOptions())
+            elif not isinstance(self.bo_ipopt, BOIPOPTOptions):
+                raise TypeError('Invalid BO-IPOPT options object')
+        elif self.bo_ipopt is not None:
+            warning('BO-IPOPT options object is not None, but the chosen optimiser '
+                    f'is {self.optimiser}!\nSetting BO-IPOPT options to None...')
+            object.__setattr__(self, 'bo_ipopt', None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,9 +159,9 @@ class FieldInversion:
     def from_dict(cls, input_data: dict) -> 'FieldInversion':
         beta_data = dict(input_data.get('beta') or {})
         # for safety, convert YAML lists to tuples
-        if 'poly_degrees_bases' in beta_data:
+        if beta_data.get('poly_degrees_bases') is not None:
             beta_data['poly_degrees_bases'] = tuple(beta_data['poly_degrees_bases'])
-        if 'solution_limits' in beta_data:
+        if beta_data.get('solution_limits') is not None:
             beta_data['solution_limits'] = tuple(beta_data['solution_limits'])
 
         # groups of options present also in the YAML file
@@ -242,7 +273,11 @@ class MachineLearning:
         return cls.from_dict(input_data['machine_learning'])
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        # asdict() uses 'ML' as field name, not gaussian_process => change it
+        # manually
+        data = asdict(self)
+        data['gaussian_process'] = data.pop('ML')
+        return data
     
     # write datalcass options to yaml (for reproducibility)
     def to_yaml(self, cfg_file: str | Path) -> None:

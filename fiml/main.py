@@ -17,7 +17,6 @@ import jax.numpy as jnp
 import scipy.optimize as sciopt
 import h5py
 import cloudpickle
-import pickle
 from dataclasses import replace
 
 import fiml.fiml as fiml
@@ -26,6 +25,7 @@ import fiml.post as post
 import fiml.beta as betamod
 import fiml.objects as objs
 import fiml.gaussproc as GP
+import fiml.wrapboipopt as wrapboipopt
 
 def run_solver_case(run_id, theta_r, solver_fun, beta_fun, nu, x_mesh, t_mesh, 
                     u_IC, u0, uL, STEADY, out_dir, TOL=1e-5, PRINT_ERR_MSG=True):
@@ -312,6 +312,14 @@ def field_inversion(exp_data, problem, cost_fun_obj, beta_opts, analysis_obj,
             # initial guess: no correction needed, theta = 0 (i.e. beta = 1)
             opt = sciopt.minimize(obj_fun_and_grad, x0=np.zeros(shape=(N_theta,)), 
                                   method='BFGS', jac=True)
+        elif optimiser_opts['optimiser'].lower() == 'bo_ipopt':
+            # Distinct reproducible random stream from the prior samples.
+            bo_seed = int(jax.random.bits(jax.random.fold_in(key_random, 1), (),
+                                          dtype=jnp.uint32))
+            opt = wrapboipopt.minimise_FIML_BO_IPOPT(FIML, cost_and_jacobian,
+                                                     seed=bo_seed,
+                                                     max_iter=optimiser_opts['max_iterations'],
+                                                     **optimiser_opts['bo_ipopt'])
         else:
             opt = fiml.minimise_cost_function(cost_and_jacobian, x0=jnp.zeros(shape=(N_theta,)),
                                               method=optimiser_opts['optimiser'],
@@ -321,7 +329,7 @@ def field_inversion(exp_data, problem, cost_fun_obj, beta_opts, analysis_obj,
         print(f'Optimisation problem solved in {t_elapsed:.2f} s')
         aux.check_optimiser_results(opt)
         
-        theta_MAP = opt.x
+        theta_MAP = jnp.asarray(opt.x)
         # J = J_fitting + W_reg * J_regularisation
         # set W_reg = 0 to obtain the fitting cost only
         cost_term_fitting = replace(FIML.cost, W_reg=0)
@@ -346,7 +354,7 @@ def field_inversion(exp_data, problem, cost_fun_obj, beta_opts, analysis_obj,
         t_elapsed = perf_counter() - start_time
         print(f'Time required to evaluate cost function jacobian: {t_elapsed:.3e} s')
         
-        if run_opts.plot:
+        if run_opts.plot and 'history' in opt:
             post.plot_convergence_history(opt, fig_file=analysis_obj.files.output_dir/'optimiserHistory')
         
         
@@ -563,10 +571,12 @@ def machine_learning(input_obj, data_obj):
         group = out_file.create_group('gaussian_process')
         group.create_dataset('parameters',data=jnp.asarray(GP_opt.parameters))
         group.create_dataset('beta_mean_prior', data=GP_opt.beta_mean)
-        group.create_dataset( 'normalisation_mean', data=GP_opt.normalisation_mean)
-        group.create_dataset( 'normalisation_std', data=GP_opt.normalisation_std)
-        group.create_dataset( 'test_mean', data=mu_test, **comprex_opts)
-        group.create_dataset( 'test_std', data=std_test, **comprex_opts)
+        group.create_dataset('normalisation_mean', data=GP_opt.normalisation_mean)
+        group.create_dataset('normalisation_std', data=GP_opt.normalisation_std)
+        group.create_dataset('test_mean', data=mu_test, **comprex_opts)
+        group.create_dataset('test_std', data=std_test, **comprex_opts)
+        if C_star_test is not None:
+            group.create_dataset('test_covariance', data=C_star_test, **comprex_opts)
     
     ML_obj = objs.MachineLearningObject(data=data_obj, GP_data=train_data,
                                         GP=GP_opt, optimisation=opt)
@@ -607,6 +617,8 @@ def machine_learning(input_obj, data_obj):
 #%% POSTPROCESSING
 
 def postprocessing(FIML, exp_data, problem, out_dir, sol_exact=None):
+    
+    raise NotImplementedError(f'Development fell behind, should be updated...')
     
     if FIML.prior.t.size == 1:
         aux.warning('Only one time instant in the time mesh, assuming steady flow...')

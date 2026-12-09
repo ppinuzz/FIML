@@ -224,14 +224,23 @@ class CostFunction:
         if self.W_reg is None:
             # original formulation: no penalisation for regularisation term
             self.W_reg = 1
+        # if the variance is passed as a (1,) array, convert to scalar
+        self.C_data = jnp.squeeze(jnp.asarray(self.C_data))
+        self.C_theta = jnp.squeeze(jnp.asarray(self.C_theta))
         # check that covariance matrces are finite, symmetric, and positive definite
         aux.check_covariance_matrix(self.C_data)
-        aux.check_covariance_matrix(self.C_theta)
+        aux.check_covariance_matrix(self.C_theta)        
+
     
     def generate_theta_prior(self, N_theta):
         # does nothing if the prior is given
         if self.theta_prior is None:
             self.theta_prior = jnp.zeros(shape=(N_theta, ))
+        else:
+            # make sure that prior is a vector of shape (N_theta, )
+            self.theta_prior = jnp.asarray(self.theta_prior).ravel()
+        if self.theta_prior.shape != (N_theta,):
+            raise ValueError('Invalid prior mean dimensions')
         return self.theta_prior
     
     def __call__(self, theta):

@@ -626,6 +626,18 @@ def _minimise_cost_function_fitting(sol_exact, cost_obj, beta_fun, beta_theta,
 
 
 def plot_convergence_history(opt_obj, fig_file=None):
+    
+    if 'bo_history' in opt_obj:
+        fig = plt.figure()
+        plt.plot(jnp.arange(1, len(opt_obj.bo_history) + 1), opt_obj.bo_history)
+        plt.xlabel('BO-IPOPT outer iteration')
+        plt.ylabel(r'Best $\mathcal{J}(\theta)$')
+        plt.grid()
+        plt.show(block=False)
+        if fig_file is not None:
+            aux.save_fig(fig, f'{fig_file.name}_cost', fig_file.parent)
+        return
+    
     # iter = 0 is the initial guess
     iter_ax = jnp.arange(0, opt_obj.nit+1, step=1)
     
@@ -655,6 +667,9 @@ def check_exact_beta_PDE(theta_ex, run_solver, sol_exact, problem, PLOT=True,
     # beta(theta_ex) = beta_ex => the PDE should be the original exact PDE,
     # therefore the solution should be the exact one
     solution, max_residual, success = run_solver(theta_ex)
+    if not bool(success):
+        raise ValueError('Solver failed to solver PDE with theta = theta_exact '
+                         '(obtained from fitting beta_exact)')
     
     if solution.shape != sol_exact.solution.shape:
         exact_sol_resamp = aux.sample_solution(sol_exact.solution, 
@@ -686,7 +701,7 @@ def check_exact_beta_PDE(theta_ex, run_solver, sol_exact, problem, PLOT=True,
         ax.set_ylabel('$t$ [-]')
         ax.set_title(r'Solution at $\theta = \theta_\mathrm{fit}$ vs experiment')
         col_bar = fig_delta.colorbar(im, ax=ax)
-        col_bar.set_label(r'$|u_\mathrm{ex} - u(\theta_\mathrm{fit})|$ [-]')
+        col_bar.set_label(r'$|u(\theta_\mathrm{fit}) - u_\mathrm{ex}|$ [-]')
         if fig_file is not None:
             # plt.imshow() doesn't return a Figure, but an Axes object
             aux.save_fig(fig_delta, f'{fig_file.name}_delta', fig_file.parent)
@@ -713,7 +728,7 @@ def check_exact_beta_PDE(theta_ex, run_solver, sol_exact, problem, PLOT=True,
         fig_error = plt.figure()
         plt.plot(problem.x_mesh, 100*rel_err[idx_plot_t,:])
         plt.xlabel('$x$ [-]')
-        plt.ylabel(r'$(u_\mathrm{ex} - u(\theta_\mathrm{fit}))/u_\mathrm{ex}$ [\%]')
+        plt.ylabel(r'$(u(\theta_\mathrm{fit}) - u_\mathrm{ex})/u_\mathrm{ex}$ [\%]')
         plt.title(r'Relative error')
         plt.autoscale(enable=True, axis='x', tight=True)
         if fig_file is not None:

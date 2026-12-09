@@ -40,6 +40,7 @@ def expected_improvement(mu, sigma, u_GPR, xi):
 # arguments, not as positional or keyword arguments
 def BO_IPOPT(f, bounds, g=None, h=None, jac=None, jac_g=None, jac_h=None,
              *, use_jax=True, fun_and_jac=None, X0=None, y0=None,
+             accept_solution=None,
              normalize_y=False, max_iter=500, max_attempts=None,
              N0=10, Nc=1000, Nbc=2, K=20,
              l=1.5, alpha=0.1, xi=0.01, lam=100.0, rho=100.0,
@@ -792,7 +793,12 @@ def BO_IPOPT(f, bounds, g=None, h=None, jac=None, jac_g=None, jac_h=None,
                 if not jnp.isfinite(hv).all() or jnp.any(jnp.abs(hv) > feas_tol):
                     continue
 
-            # Train on the local optimum, NOT on its initial guess.
+            if accept_solution is not None:
+                if not accept_solution(sol):
+                    record['rejection_reason'] = 'Additional solution validation failed'
+                    continue
+            
+            # Train on the local optimum, NOT on its initial guess
             X = jnp.vstack((X, x_star))
             y = jnp.append(y, f_star)
             if best is None or f_star < best.fun:
