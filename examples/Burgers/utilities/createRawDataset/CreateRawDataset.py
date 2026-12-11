@@ -5,6 +5,8 @@ Examples
 --------
 python CreateRawDataset.py --config raw_dataset.yaml
 
+python CreateRawDataset.py --gui
+
 python CreateRawDataset.py \
     --n-probes 40 --setup setup_Burgers/BCDirichlet_steady_nu_u.py \
     --u0 0,0.5,1 --uL 0,0.5,1 --nu0 0.01 \
@@ -24,9 +26,13 @@ import itertools
 import math
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
+from contextlib import redirect_stdout, redirect_stderr
+from queue import Empty, Queue
+from threading import Thread
+import traceback
 from timeit import default_timer as timer
 from typing import Any, Callable, Mapping
 import h5py
@@ -38,6 +44,8 @@ import yaml
 import numpy as np
 import cloudpickle
 from prettytable import PrettyTable
+import tkinter as tk
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 burgers_pkg = Path(r'C:\Andrea\Dottorato\FIML\examples\Burgers')
 if str(burgers_pkg) not in sys.path:
@@ -55,6 +63,17 @@ COMPRESS = {'shuffle': True, 'compression': 'gzip', 'compression_opts': 9}
 # list of valid keys used when readin config YAML file (for error handling)
 VALID_KEYS = {'n_probes', 'setup', 'u0', 'uL', 'nu0', 'beta', 'output_dir', 'datasets_root'}
 BETA_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+
+# default values for CLI-only and GUI-only execution
+DEFAULT_SETTINGS: dict[str, Any] = {
+    'n_probes': 40,
+    'setup': '../../setup_Burgers/BCDirichlet_steady_nu_u.py',
+    'u0': {'linspace': [0, 1, 10]},
+    'uL': {'linspace': [0, 1, 10]},
+    'nu0': [0.01],
+    'beta': ['monotonic_increase'],
+    'datasets_root': 'datasets',
+}
 
 
 #%% OBJECTS (CLASSES, FUNCTIONS, ETC.)
@@ -114,6 +133,8 @@ def argument_parser() -> argparse.ArgumentParser:
         # specify default values in '--help' output
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    parser.add_argument('--gui', action='store_true',
+                        help='open the graphical interface (cannot be combined with other options)')
     # specify type -> automatic conversion to that type
     parser.add_argument('--config', type=Path, help='(optional) YAML configuration file')
     parser.add_argument('--n-probes', type=int, help='number of equally spaced probes')
@@ -200,15 +221,7 @@ def beta_names(value: Any) -> tuple[str, ...]:
 
 def resolve_settings(args: argparse.Namespace) -> Settings:
     data = read_yaml(args.config)
-    defaults: dict[str, Any] = {
-        'n_probes': 40,
-        'setup': '../../setup_Burgers/BCDirichlet_steady_nu_u.py',
-        'u0': {'linspace': [0, 1, 10]},
-        'uL': {'linspace': [0, 1, 10]},
-        'nu0': [0.01],
-        'beta': ['monotonic_increase'],
-        'datasets_root': 'datasets',
-    }
+    defaults = DEFAULT_SETTINGS.copy()
     defaults.update(data)
 
     for key in VALID_KEYS:
@@ -423,7 +436,8 @@ def save_probes(filename, x_probes, t_mesh, sol_probes) -> None:
 
 
 def generate(settings: Settings, cfg: Any, betas: Mapping[str, Callable],
-             steady: bool, n_x: int, n_t: int, total: int) -> None:
+             steady: bool, n_x: int, n_t: int, total: int,
+             progress: Callable[[int, int], None] | None = None) -> None:
 
     if steady:
         print('The problem will be treated as steady')
@@ -487,32 +501,33 @@ def generate(settings: Settings, cfg: Any, betas: Mapping[str, Callable],
 
         sol_probes = jax.vmap(lambda row: jnp.interp(x_probes, x_mesh, row))(sol)
         save_probes(case_dir / 'probes.h5', x_probes, t_mesh, sol_probes)
+        if progress is not None:
+            progress(index, total)
 
     elapsed = timer() - started
     print()
     print(f'Dataset creation time: {elapsed:.3f} s ({timedelta(seconds=elapsed)})')
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argument_parser()
-    args = parser.parse_args(argv)
-    try:
-        settings = resolve_settings(args)
-        cfg = load_setup(settings.setup)
-        steady, n_x, n_t = validate_setup(cfg)
-        betas = available_beta_functions(cfg)
-        unknown = set(settings.beta) - set(betas)
-        if unknown:
-            raise ValueError(
-                'Unknown beta function(s): ' + ', '.join(sorted(unknown)) +
-                '. Available: ' + ', '.join(sorted(betas))
-            )
-        # serialize functions defined in the user-selected setup by value;
-        # this avoids referencing an unimportable dynamic module name
-        cloudpickle.register_pickle_by_value(cfg)
-    except (ValueError, TypeError, OSError, ImportError, AttributeError) as exc:
-        parser.error(str(exc))
+def prepare_run(settings: Settings):
+    cfg = load_setup(settings.setup)
+    steady, n_x, n_t = validate_setup(cfg)
+    betas = available_beta_functions(cfg)
+    unknown = set(settings.beta) - set(betas)
+    if unknown:
+        raise ValueError(
+            'Unknown beta function(s): ' + ', '.join(sorted(unknown)) +
+            '. Available: ' + ', '.join(sorted(betas))
+        )
+    # serialize functions defined in the user-selected setup by value
+    # this avoids referencing an unimportable dynamic module name
+    cloudpickle.register_pickle_by_value(cfg)
+    return cfg, steady, n_x, n_t, betas
 
+
+def run_dataset(settings: Settings, prepared,
+                progress: Callable[[int, int], None] | None = None) -> int:
+    cfg, steady, n_x, n_t, betas = prepared
     total = print_summary(settings, steady, n_x, n_t)
     if settings.dry_run:
         print('Dry run: no files written')
@@ -525,8 +540,351 @@ def main(argv: list[str] | None = None) -> int:
     if not total:
         print('No non-trivial cases to generate, nothing written')
         return 0
-    generate(settings, cfg, betas, steady, n_x, n_t, total)
+    if progress is not None:
+        progress(0, total)
+    generate(settings, cfg, betas, steady, n_x, n_t, total, progress=progress)
     return 0
+
+
+class QueueWriter:
+    '''Forward text output from a worker thread to the GUI event queue'''
+
+    def __init__(self, events: Queue):
+        self.events = events
+
+    def write(self, text: str) -> int:
+        if text:
+            self.events.put(('output', text))
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+
+def launch_gui() -> int:
+    try:
+        window = tk.Tk()
+    except tk.TclError as exc:
+        raise RuntimeError(f'Could not start the graphical interface: {exc}') from exc
+
+    class RawDatasetGUI:
+        def __init__(self, root):
+            self.root = root
+            self.root.title('Burgers raw dataset generator')
+            self.root.geometry('940x760')
+            self.root.minsize(720, 630)
+            self.events = Queue()
+            self.busy = False
+            self.defaults = DEFAULT_SETTINGS.copy()
+            self.fields: dict[str, tk.StringVar] = {}
+            self.dry_run = tk.BooleanVar(value=False)
+            self.status = tk.StringVar(value='Ready')
+            self.config_name = tk.StringVar(value='No YAML configuration loaded')
+            self._build()
+            self._populate(self.defaults)
+            self.root.after(100, self._drain_events)
+            self.root.protocol('WM_DELETE_WINDOW', self._close)
+
+        @staticmethod
+        def _value_text(value: Any) -> str:
+            if isinstance(value, dict) and set(value) == {'linspace'}:
+                return ':'.join(map(str, value['linspace']))
+            if isinstance(value, (list, tuple)):
+                return ','.join(map(str, value))
+            return str(value)
+
+        def _build(self) -> None:
+            frame = ttk.Frame(self.root, padding=16)
+            frame.pack(fill='both', expand=True)
+            frame.columnconfigure(1, weight=1)
+
+            ttk.Label(frame, text='Raw dataset generator',
+                      font=('TkDefaultFont', 15, 'bold')).grid(
+                          row=0, column=0, columnspan=3, sticky='w', pady=(0, 10))
+
+            yaml_row = ttk.Frame(frame)
+            yaml_row.grid(row=1, column=0, columnspan=3, sticky='ew', pady=(0, 9))
+            self.load_button = ttk.Button(yaml_row, text='Load YAML', command=self._load_yaml)
+            self.load_button.pack(side='left')
+            self.save_button = ttk.Button(yaml_row, text='Save YAML', command=self._save_yaml)
+            self.save_button.pack(side='left', padx=(8, 12))
+            ttk.Label(yaml_row, textvariable=self.config_name).pack(side='left', fill='x')
+
+            fields = (
+                ('n_probes', 'Number of probes', ''),
+                ('setup', 'Setup Python file', 'file'),
+                ('u0', 'Left boundary values (u0)', ''),
+                ('uL', 'Right boundary values (uL)', ''),
+                ('nu0', 'Baseline viscosity (nu0)', ''),
+                ('beta', 'Beta function names', ''),
+                ('datasets_root', 'Datasets root', 'directory'),
+                ('output_dir', 'Output directory', 'directory'),
+            )
+            self.input_widgets = []
+            for row, (key, label, browse) in enumerate(fields, start=2):
+                ttk.Label(frame, text=label).grid(row=row, column=0, sticky='w', padx=(0, 12), pady=4)
+                self.fields[key] = tk.StringVar()
+                entry = ttk.Entry(frame, textvariable=self.fields[key])
+                entry.grid(row=row, column=1, sticky='ew', pady=4)
+                self.input_widgets.append(entry)
+                if browse:
+                    button = ttk.Button(frame, text='Browse',
+                                        command=lambda k=key: self._browse(k))
+                    button.grid(row=row, column=2, padx=(8, 0), pady=4)
+                    self.input_widgets.append(button)
+
+            ttk.Label(frame, text='Values: 0,0.5,1   or   0 0.5 1   or   0:1:10 (start:stop:count)',
+                      foreground='gray').grid(row=10, column=0, columnspan=3,
+                                              sticky='w', pady=(5, 12))
+
+            controls = ttk.Frame(frame)
+            controls.grid(row=11, column=0, columnspan=3, sticky='ew')
+            self.dry_checkbox = ttk.Checkbutton(controls, text='Dry run (do not write files)',
+                                                variable=self.dry_run)
+            self.dry_checkbox.pack(side='left')
+            self.input_widgets.append(self.dry_checkbox)
+            self.run_button = ttk.Button(controls, text='Run', command=self._start)
+            self.run_button.pack(side='right')
+            self.preview_button = ttk.Button(controls, text='Preview grid',
+                                             command=lambda: self._start(preview=True))
+            self.preview_button.pack(side='right', padx=(0, 8))
+
+            ttk.Separator(frame).grid(row=12, column=0, columnspan=3,
+                                      sticky='ew', pady=12)
+            state_row = ttk.Frame(frame)
+            state_row.grid(row=13, column=0, columnspan=3, sticky='ew')
+            state_row.columnconfigure(0, weight=1)
+            ttk.Label(state_row, textvariable=self.status).grid(row=0, column=0, sticky='w')
+            self.progress = ttk.Progressbar(state_row, orient='horizontal',
+                                            mode='indeterminate', length=210)
+            self.progress.grid(row=0, column=1, sticky='e')
+
+            log_top = ttk.Frame(frame)
+            log_top.grid(row=14, column=0, columnspan=3, sticky='ew', pady=(12, 4))
+            ttk.Label(log_top, text='Execution output').pack(side='left')
+            ttk.Button(log_top, text='Save log', command=self._save_log).pack(side='right')
+            ttk.Button(log_top, text='Clear', command=self._clear_log).pack(
+                side='right', padx=(0, 8))
+            self.log = scrolledtext.ScrolledText(frame, wrap='word', height=14,
+                                                 font=('Consolas', 10), state='disabled')
+            self.log.grid(row=15, column=0, columnspan=3, sticky='nsew')
+            frame.rowconfigure(15, weight=1)
+
+        def _populate(self, values: Mapping[str, Any]) -> None:
+            for key, var in self.fields.items():
+                value = values.get(key)
+                var.set(self._value_text(value) if value is not None else '')
+
+        def _browse(self, key: str) -> None:
+            if key == 'setup':
+                selection = filedialog.askopenfilename(
+                    title='Select Python setup file',
+                    filetypes=[('Python files', '*.py'), ('All files', '*.*')])
+            else:
+                selection = filedialog.askdirectory(title='Select directory')
+            if selection:
+                self.fields[key].set(selection)
+
+        def _load_yaml(self) -> None:
+            filename = filedialog.askopenfilename(
+                title='Load YAML configuration',
+                filetypes=[('YAML files', '*.yaml *.yml'), ('All files', '*.*')])
+            if not filename:
+                return
+            try:
+                data = read_yaml(Path(filename))
+                values = self.defaults | data
+                # resolve YAML paths before editing in the GUI
+                for key in ('setup', 'datasets_root'):
+                    if key in data:
+                        path = Path(data[key]).expanduser()
+                        if not path.is_absolute():
+                            path = Path(filename).resolve().parent / path
+                        values[key] = path.resolve()
+                self._populate(values)
+                self.config_name.set(filename)
+                self.status.set('YAML configuration loaded')
+            except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+                messagebox.showerror('Could not load configuration', str(exc))
+
+        def _raw_args(self) -> argparse.Namespace:
+            def text(key: str) -> str:
+                return self.fields[key].get().strip()
+
+            return argparse.Namespace(
+                config=None,
+                n_probes=text('n_probes'),
+                setup=Path(text('setup')),
+                u0=text('u0').split(),
+                uL=text('uL').split(),
+                nu0=text('nu0').split(),
+                beta=text('beta').split(),
+                output_dir=Path(text('output_dir')) if text('output_dir') else None,
+                datasets_root=Path(text('datasets_root')),
+                dry_run=self.dry_run.get(),
+            )
+
+        def _validated_settings(self) -> Settings:
+            return resolve_settings(self._raw_args())
+
+        def _save_yaml(self) -> None:
+            try:
+                settings = self._validated_settings()
+            except (OSError, ValueError, TypeError) as exc:
+                messagebox.showerror('Invalid settings', str(exc))
+                return
+            filename = filedialog.asksaveasfilename(
+                title='Save YAML configuration', defaultextension='.yaml',
+                filetypes=[('YAML files', '*.yaml *.yml'), ('All files', '*.*')])
+            if not filename:
+                return
+            def values_for_yaml(key: str):
+                spec = self.fields[key].get().strip().split()
+                if len(spec) == 1 and ':' in spec[0]:
+                    start, stop, count = spec[0].split(':')
+                    return {'linspace': [float(start), float(stop), int(count)]}
+                return list(getattr(settings, key))
+
+            data = {
+                'n_probes': settings.n_probes,
+                'setup': str(settings.setup),
+                'u0': values_for_yaml('u0'),
+                'uL': values_for_yaml('uL'),
+                'nu0': values_for_yaml('nu0'),
+                'beta': list(settings.beta),
+                'datasets_root': str(settings.datasets_root),
+            }
+            if self.fields['output_dir'].get().strip():
+                data['output_dir'] = self.fields['output_dir'].get().strip()
+            try:
+                with Path(filename).open('w') as file:
+                    yaml.safe_dump(data, file, sort_keys=False)
+                self.config_name.set(filename)
+                self.status.set('YAML configuration saved')
+            except OSError as exc:
+                messagebox.showerror('Could not save configuration', str(exc))
+
+        def _clear_log(self) -> None:
+            self.log.configure(state='normal')
+            self.log.delete('1.0', 'end')
+            self.log.configure(state='disabled')
+
+        def _save_log(self) -> None:
+            filename = filedialog.asksaveasfilename(
+                title='Save execution log', defaultextension='.log',
+                filetypes=[('Log files', '*.log'), ('Text files', '*.txt'),
+                           ('All files', '*.*')])
+            if not filename:
+                return
+            try:
+                with Path(filename).open('w') as file:
+                    file.write(self.log.get('1.0', 'end-1c'))
+            except OSError as exc:
+                messagebox.showerror('Could not save log', str(exc))
+
+        def _append(self, text: str) -> None:
+            self.log.configure(state='normal')
+            self.log.insert('end', text)
+            self.log.see('end')
+            self.log.configure(state='disabled')
+
+        def _set_busy(self, busy: bool) -> None:
+            self.busy = busy
+            state = 'disabled' if busy else 'normal'
+            for widget in (*self.input_widgets, self.load_button, self.save_button,
+                           self.run_button, self.preview_button):
+                widget.configure(state=state)
+            if busy:
+                self.progress.configure(mode='indeterminate')
+                self.progress.start(12)
+            else:
+                self.progress.stop()
+
+        def _start(self, preview: bool = False) -> None:
+            if self.busy:
+                return
+            try:
+                settings = self._validated_settings()
+            except (OSError, ValueError, TypeError) as exc:
+                messagebox.showerror('Invalid settings', str(exc))
+                return
+            if preview:
+                settings = replace(settings, dry_run=True)
+            self._set_busy(True)
+            self.status.set('Validating setup' if settings.dry_run else 'Running dataset generation')
+            self._append('--- New run ---\n')
+            Thread(target=self._worker, args=(settings,), daemon=True).start()
+
+        def _worker(self, settings: Settings) -> None:
+            writer = QueueWriter(self.events)
+            try:
+                with redirect_stdout(writer), redirect_stderr(writer):
+                    prepared = prepare_run(settings)
+                    run_dataset(settings, prepared,
+                                progress=lambda current, total:
+                                self.events.put(('progress', (current, total))))
+            except Exception:
+                self.events.put(('error', traceback.format_exc()))
+            else:
+                self.events.put(('done', 'Dry run complete' if settings.dry_run
+                                 else 'Dataset generation complete'))
+
+        def _drain_events(self) -> None:
+            try:
+                while True:
+                    event, value = self.events.get_nowait()
+                    if event == 'output':
+                        self._append(value)
+                    elif event == 'progress':
+                        current, total = value
+                        self.progress.stop()
+                        self.progress.configure(mode='determinate', maximum=max(total, 1),
+                                                value=current)
+                        self.status.set(f'Completed {current}/{total} datasets')
+                    elif event == 'error':
+                        self._append(value)
+                        self.status.set('Execution failed')
+                        self._set_busy(False)
+                        messagebox.showerror('Execution failed',
+                                             'See the execution output for details')
+                    elif event == 'done':
+                        self.status.set(value)
+                        self._set_busy(False)
+            except Empty:
+                pass
+            self.root.after(100, self._drain_events)
+
+        def _close(self) -> None:
+            if self.busy:
+                messagebox.showwarning('Generation running',
+                                       'Close the window after the current run completes')
+            else:
+                self.root.destroy()
+
+    RawDatasetGUI(window)
+    window.mainloop()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argument_parser()
+    # --gui must be the only command-line argument, even when other options
+    # would ordinarily be allowed together
+    options = list(sys.argv[1:] if argv is None else argv)
+    if '--gui' in options and options != ['--gui']:
+        parser.error('--gui cannot be combined with any other command-line option')
+    args = parser.parse_args(options)
+    if args.gui:
+        try:
+            return launch_gui()
+        except (ImportError, RuntimeError) as exc:
+            parser.error(str(exc))
+    try:
+        settings = resolve_settings(args)
+        prepared = prepare_run(settings)
+    except (ValueError, TypeError, OSError, ImportError, AttributeError) as exc:
+        parser.error(str(exc))
+    return run_dataset(settings, prepared)
 
 
 if __name__ == '__main__':
